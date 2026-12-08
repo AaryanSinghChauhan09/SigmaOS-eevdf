@@ -1,164 +1,76 @@
-//! SigmaOS-eevdf — CLI over the persistent eevdf-item store.
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! sigmaos-eevdf — EEVDF scheduler stats CLI.
 //!
-//! Commands:
-//!   eevdf-item add <id> <name> [kind] [detail]
-//!   eevdf-item list
-//!   event add <id> <subject> [detail] [timestamp]
-//!   event list
-//!   stats
-//!
-//! Store location: `--store PATH`, `$SIGMAOS_EEVDF_STORE`, else
-//! `$XDG_STATE_HOME/sigmaos/eevdf.db`.
+//! Usage: sigmaos-eevdf sched-debug [file] | sigmaos-eevdf top [n]
+//! Env SIGMAOS_SCHED_DEBUG overrides /proc/sched_debug, SIGMAOS_PROC.
 
-use std::path::PathBuf;
+use eevdf as lib;
 use std::process::ExitCode;
-use std::time::{SystemTime, UNIX_EPOCH};
-
-use eevdf::{Eevdf, EevdfItem, Event};
-
-fn fail(msg: impl std::fmt::Display) -> ExitCode {
-    eprintln!("sigmaos-eevdf: {msg}");
-    ExitCode::FAILURE
-}
-
-fn usage() -> ! {
-    eprintln!(
-        "usage: sigmaos-eevdf [--store PATH] <command>\n\
-         \n\
-         commands:\n\
-         \x20 eevdf-item add <id> <name> [kind] [detail]\n\
-         \x20 eevdf-item list\n\
-         \x20 event add <id> <subject> [detail] [timestamp]\n\
-         \x20 event list\n\
-         \x20 stats"
-    );
-    std::process::exit(2);
-}
-
-fn store_path(args: &[String]) -> Result<(PathBuf, Vec<String>), ExitCode> {
-    let mut path = std::env::var("SIGMAOS_EEVDF_STORE")
-        .map(PathBuf::from)
-        .ok()
-        .or_else(|| {
-            std::env::var("XDG_STATE_HOME")
-                .ok()
-                .map(|d| PathBuf::from(d).join("sigmaos/eevdf.db"))
-        })
-        .or_else(|| {
-            std::env::var("HOME")
-                .ok()
-                .map(|h| PathBuf::from(h).join(".local/state/sigmaos/eevdf.db"))
-        })
-        .unwrap_or_else(|| PathBuf::from("eevdf.db"));
-    let mut rest = Vec::new();
-    let mut it = args.iter();
-    while let Some(a) = it.next() {
-        if a == "--store" {
-            match it.next() {
-                Some(p) => path = PathBuf::from(p),
-                None => return Err(fail("--store requires a path")),
-            }
-        } else {
-            rest.push(a.clone());
-        }
-    }
-    Ok((path, rest))
-}
-
-fn now() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0)
-}
 
 fn main() -> ExitCode {
-    let args: Vec<String> = std::env::args().skip(1).collect();
-    if args.iter().any(|a| a == "--help" || a == "-h") {
-        usage();
+    let args: Vec<String> = std::env::args().collect();
+    if args.len() < 2 {
+        eprintln!("usage: sigmaos-eevdf <sched-debug|top> [file|n]");
+        return ExitCode::from(2);
     }
-    let (path, rest) = match store_path(&args) {
-        Ok(v) => v,
-        Err(code) => return code,
-    };
-    let mut store = match Eevdf::load_from(&path) {
-        Ok(s) => s,
-        Err(e) => return fail(format!("cannot load {}: {e}", path.display())),
-    };
-    let (cmd, rest) = match rest.split_first() {
-        Some((c, sub)) => (c.as_str(), sub),
-        None => usage(),
-    };
-
-    let mut dirty = false;
-    match cmd {
-        "eevdf-item" => match rest.first().map(String::as_str) {
-            Some("add") => {
-                let (id, name) = match (rest.get(1), rest.get(2)) {
-                    (Some(i), Some(n)) => (i.clone(), n.clone()),
-                    _ => usage(),
-                };
-                let kind = rest.get(3).cloned().unwrap_or_else(|| "default".into());
-                let detail = rest.get(4).cloned().unwrap_or_default();
-                match store.add_eevdf_item(EevdfItem {
-                    id,
-                    name,
-                    kind,
-                    detail,
-                }) {
-                    Ok(()) => dirty = true,
-                    Err(e) => return fail(e),
+    match args[1].as_str() {
+        "sched-debug" => {
+            let text = if let Some(f) = args.get(2) {
+                match std::fs::read_to_string(f) {
+                    Ok(t) => t,
+                    Err(e) => {
+                        eprintln!("{f}: {e}");
+                        return ExitCode::FAILURE;
+                    }
                 }
-            }
-            Some("list") => {
-                for it in store.eevdf_items() {
-                    println!("{}\t{}\t{}\t{}", it.id, it.name, it.kind, it.detail);
+            } else {
+                let p = std::env::var("SIGMAOS_SCHED_DEBUG")
+                    .unwrap_or_else(|_| "/proc/sched_debug".into());
+                match std::fs::read_to_string(&p) {
+                    Ok(t) => t,
+                    Err(e) => {
+                        eprintln!("{p}: {e} (root required?)");
+                        return ExitCode::FAILURE;
+                    }
                 }
+            };
+            let tasks = lib::parse_sched_debug(&text);
+            println!("{} task(s)", tasks.len());
+            if let Some((min, max)) = lib::vruntime_spread(&tasks) {
+                println!("vruntime spread: {min}..{max} ns");
             }
-            _ => usage(),
-        },
-        "event" => match rest.first().map(String::as_str) {
-            Some("add") => {
-                let (id, subject) = match (rest.get(1), rest.get(2)) {
-                    (Some(i), Some(s)) => (i.clone(), s.clone()),
-                    _ => usage(),
-                };
-                let detail = rest.get(3).cloned().unwrap_or_default();
-                let timestamp = match rest.get(4) {
-                    Some(t) => match t.parse::<u64>() {
-                        Ok(v) => v,
-                        Err(_) => return fail(format!("invalid timestamp: {t}")),
-                    },
-                    None => now(),
-                };
-                match store.add_event(Event {
-                    id,
-                    subject,
-                    detail,
-                    timestamp,
-                }) {
-                    Ok(()) => dirty = true,
-                    Err(e) => return fail(e),
-                }
+            for (k, n) in lib::policy_histogram(&tasks) {
+                println!("policy {k}: {n}");
             }
-            Some("list") => {
-                for e in store.events() {
-                    println!("{}\t{}\t{}\t{}", e.id, e.subject, e.timestamp, e.detail);
-                }
-            }
-            _ => usage(),
-        },
-        "stats" => {
-            println!("eevdf-items: {}", store.eevdf_item_count());
-            println!("events: {}", store.event_count());
+            ExitCode::SUCCESS
         }
-        _ => usage(),
-    }
-
-    if dirty {
-        if let Err(e) = store.save_to(&path) {
-            return fail(format!("cannot save {}: {e}", path.display()));
+        "top" => {
+            let n: usize = args.get(2).and_then(|s| s.parse().ok()).unwrap_or(10);
+            let text = match std::fs::read_to_string("/proc/sched_debug") {
+                Ok(t) => t,
+                Err(e) => {
+                    eprintln!("/proc/sched_debug: {e} (root required?)");
+                    return ExitCode::FAILURE;
+                }
+            };
+            let tasks = lib::parse_sched_debug(&text);
+            let rank = lib::rank_by_vruntime(&tasks);
+            println!("top {n} by lowest vruntime (most overdue under EEVDF):");
+            for &i in rank.iter().take(n) {
+                let t = &tasks[i];
+                println!(
+                    "  {:<20} pid {:<7} vruntime={:.3}ms switches={}",
+                    t.comm,
+                    t.pid,
+                    t.vruntime_ns as f64 / 1e6,
+                    t.nr_switches
+                );
+            }
+            ExitCode::SUCCESS
+        }
+        _ => {
+            eprintln!("usage: sigmaos-eevdf <sched-debug|top> [file|n]");
+            ExitCode::from(2)
         }
     }
-    ExitCode::SUCCESS
 }

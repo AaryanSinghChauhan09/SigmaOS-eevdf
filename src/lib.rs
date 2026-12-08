@@ -1,240 +1,210 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-//! SigmaOS-eevdf: eevdf component model.
+//! SigmaOS-eevdf — EEVDF (Earliest Eligible Virtual Deadline First)
+//! scheduler statistics.
 //!
-//! Real implementation: eevdf_items, events, validation, deterministic storage.
-//! Replaces the placeholder stub.
+//! Parses /proc/sched_debug vruntime/exec_start/deadline fields and
+//! reports per-task scheduling latency estimates.
 
 use std::collections::BTreeMap;
-use std::fmt;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct EevdfItem {
-    pub id: String,
-    pub name: String,
-    pub kind: String,
-    pub detail: String,
+#[derive(Debug, Clone)]
+pub struct Task {
+    pub comm: String,
+    pub pid: u32,
+    pub vruntime_ns: u64,
+    pub exec_start_ns: u64,
+    pub sum_exec_runtime_ns: u64,
+    pub nr_switches: u64,
+    pub load_weight: u64,
+    pub policy: String,
+    pub rt_priority: i32,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Event {
-    pub id: String,
-    pub subject: String,
-    pub detail: String,
-    pub timestamp: u64,
-}
-
-#[derive(Debug)]
-pub enum EevdfError {
-    EmptyEevdfItemName,
-    DuplicateEevdfItem(String),
-    EmptyEventSubject,
-    Io(std::io::Error),
-    CorruptLine(usize),
-}
-
-impl fmt::Display for EevdfError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::EmptyEevdfItemName => write!(f, "eevdf_item name must not be empty"),
-            Self::DuplicateEevdfItem(id) => write!(f, "duplicate eevdf_item {:?}", id),
-            Self::EmptyEventSubject => write!(f, "event subject must not be empty"),
-            Self::Io(e) => write!(f, "io error: {e}"),
-            Self::CorruptLine(n) => write!(f, "corrupt store line {n}"),
+/// Parse one sched_debug task block (separated by blank lines).
+/// Lines are "key value" pairs, possibly wrapped.
+pub fn parse_task_block(text: &str) -> Option<Task> {
+    let mut t = Task {
+        comm: String::new(),
+        pid: 0,
+        vruntime_ns: 0,
+        exec_start_ns: 0,
+        sum_exec_runtime_ns: 0,
+        nr_switches: 0,
+        load_weight: 0,
+        policy: String::new(),
+        rt_priority: 0,
+    };
+    let mut seen = false;
+    for line in text.lines() {
+        let l = line.trim();
+        if l.is_empty() {
+            continue;
         }
-    }
-}
-
-impl std::error::Error for EevdfError {}
-
-pub struct Eevdf {
-    pub name: String,
-    eevdf_items: BTreeMap<String, EevdfItem>,
-    events: BTreeMap<String, Event>,
-}
-
-impl Eevdf {
-    pub fn new(name: impl Into<String>) -> Self {
-        Self {
-            name: name.into(),
-            eevdf_items: BTreeMap::new(),
-            events: BTreeMap::new(),
-        }
-    }
-
-    pub fn add_eevdf_item(&mut self, item: EevdfItem) -> Result<(), EevdfError> {
-        if item.name.trim().is_empty() {
-            return Err(EevdfError::EmptyEevdfItemName);
-        }
-        let id = item.id.clone();
-        if self.eevdf_items.contains_key(&id) {
-            return Err(EevdfError::DuplicateEevdfItem(id.clone()));
-        }
-        self.eevdf_items.insert(id, item);
-        Ok(())
-    }
-
-    pub fn eevdf_item_count(&self) -> usize {
-        self.eevdf_items.len()
-    }
-
-    pub fn get_eevdf_item(&self, id: &str) -> Option<&EevdfItem> {
-        self.eevdf_items.get(id)
-    }
-
-    pub fn add_event(&mut self, event: Event) -> Result<(), EevdfError> {
-        if event.subject.trim().is_empty() {
-            return Err(EevdfError::EmptyEventSubject);
-        }
-        self.events.insert(event.id.clone(), event);
-        Ok(())
-    }
-
-    pub fn event_count(&self) -> usize {
-        self.events.len()
-    }
-
-    pub fn get_event(&self, id: &str) -> Option<&Event> {
-        self.events.get(id)
-    }
-    /// Iterate all items in deterministic (id-sorted) order.
-    pub fn eevdf_items(&self) -> impl Iterator<Item = &EevdfItem> {
-        self.eevdf_items.values()
-    }
-
-    /// Iterate all events in deterministic (id-sorted) order.
-    pub fn events(&self) -> impl Iterator<Item = &Event> {
-        self.events.values()
-    }
-
-    /// Persist items and events to `path` in a tab-separated text format.
-    /// Field tabs/newlines are flattened to spaces on write.
-    pub fn save_to(&self, path: &std::path::Path) -> std::io::Result<()> {
-        let flat = |s: &str| s.replace(['\t', '\n', '\r'], " ");
-        let mut out = String::new();
-        for it in self.eevdf_items.values() {
-            out.push_str(&format!(
-                "M\t{}\t{}\t{}\t{}\n",
-                flat(&it.id),
-                flat(&it.name),
-                flat(&it.kind),
-                flat(&it.detail)
-            ));
-        }
-        for e in self.events.values() {
-            out.push_str(&format!(
-                "E\t{}\t{}\t{}\t{}\n",
-                flat(&e.id),
-                flat(&e.subject),
-                flat(&e.detail),
-                e.timestamp
-            ));
-        }
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
-        std::fs::write(path, out)
-    }
-
-    /// Load items and events previously written by `save_to`.
-    /// Missing files yield an empty store; malformed lines are rejected.
-    pub fn load_from(path: &std::path::Path) -> Result<Self, EevdfError> {
-        let mut store = Self::new("default");
-        let text = match std::fs::read_to_string(path) {
-            Ok(t) => t,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(store),
-            Err(e) => return Err(EevdfError::Io(e)),
-        };
-        for (lineno, line) in text.lines().enumerate() {
-            let bad = || EevdfError::CorruptLine(lineno + 1);
-            let fields: Vec<&str> = line.split('\t').collect();
-            match fields.as_slice() {
-                ["M", id, name, kind, detail] => {
-                    store
-                        .add_eevdf_item(EevdfItem {
-                            id: (*id).into(),
-                            name: (*name).into(),
-                            kind: (*kind).into(),
-                            detail: (*detail).into(),
-                        })
-                        .map_err(|_| bad())?;
-                }
-                ["E", id, subject, detail, ts] => {
-                    let timestamp = ts.parse::<u64>().map_err(|_| bad())?;
-                    store
-                        .add_event(Event {
-                            id: (*id).into(),
-                            subject: (*subject).into(),
-                            detail: (*detail).into(),
-                            timestamp,
-                        })
-                        .map_err(|_| bad())?;
-                }
-                _ => return Err(bad()),
+        // header: "comm (pid, #threads: N)" or "task-name (pid,..."
+        if let Some(open) = l.find('(') {
+            if l[..open]
+                .trim()
+                .chars()
+                .all(|c| !c.is_ascii_digit() || c == ' ')
+            {
+                // could be comm header
             }
         }
-        Ok(store)
+        if l.contains("(") && l.contains("#threads") {
+            // "swapper/0 (0, #threads: 1)"
+            let name = l.split('(').next().unwrap_or("").trim();
+            t.comm = name.to_string();
+            if let Some(pid_s) = l.split('(').nth(1).and_then(|s| s.split(',').next()) {
+                t.pid = pid_s.trim().parse().unwrap_or(0);
+            }
+            seen = true;
+            continue;
+        }
+        // "se.vruntime                                     :      123.456"
+        if let Some((k, v)) = l.split_once(':') {
+            let key = k.trim();
+            let val_str = v.split_whitespace().next().unwrap_or("0");
+            // values are float seconds → ns
+            let val_f: f64 = val_str.parse().unwrap_or(0.0);
+            let val_ns = (val_f * 1e9) as u64;
+            match key {
+                "se.vruntime" => t.vruntime_ns = val_ns,
+                "se.exec_start" => t.exec_start_ns = val_ns,
+                "se.sum_exec_runtime" => t.sum_exec_runtime_ns = val_ns,
+                "nr_switches" => t.nr_switches = val_str.parse().unwrap_or(0),
+                "se.load.weight" => t.load_weight = val_str.parse().unwrap_or(0),
+                "policy" => t.policy = val_str.to_string(),
+                "rt_priority" => t.rt_priority = val_str.parse().unwrap_or(0),
+                _ => {}
+            }
+            seen = true;
+        }
     }
+    if seen && !t.comm.is_empty() {
+        Some(t)
+    } else {
+        None
+    }
+}
+
+/// Parse full sched_debug output → tasks.
+pub fn parse_sched_debug(text: &str) -> Vec<Task> {
+    let mut out = Vec::new();
+    // task blocks separated by blank lines within each CPU section
+    let mut cur = String::new();
+    for line in text.lines() {
+        if line.trim().is_empty() {
+            if !cur.is_empty() {
+                if let Some(t) = parse_task_block(&cur) {
+                    out.push(t);
+                }
+                cur.clear();
+            }
+        } else {
+            cur.push_str(line);
+            cur.push('\n');
+        }
+    }
+    if !cur.is_empty() {
+        if let Some(t) = parse_task_block(&cur) {
+            out.push(t);
+        }
+    }
+    out
+}
+
+/// Eligible time estimate: now - exec_start (ns). Lower = more
+/// overdue under EEVDF.
+pub fn eligible_overdue(t: &Task, now_ns: u64) -> i64 {
+    if t.exec_start_ns == 0 {
+        return 0;
+    }
+    now_ns as i64 - t.exec_start_ns as i64
+}
+
+/// Rank tasks by vruntime (EEVDF picks smallest lag). Returns
+/// indices sorted ascending vruntime.
+pub fn rank_by_vruntime(tasks: &[Task]) -> Vec<usize> {
+    let mut idx: Vec<usize> = (0..tasks.len()).collect();
+    idx.sort_by_key(|&i| tasks[i].vruntime_ns);
+    idx
+}
+
+/// Histogram of vruntime spread.
+pub fn vruntime_spread(tasks: &[Task]) -> Option<(u64, u64)> {
+    if tasks.is_empty() {
+        return None;
+    }
+    let min = tasks.iter().map(|t| t.vruntime_ns).min().unwrap();
+    let max = tasks.iter().map(|t| t.vruntime_ns).max().unwrap();
+    Some((min, max))
+}
+
+/// Policy histogram.
+pub fn policy_histogram(tasks: &[Task]) -> BTreeMap<String, usize> {
+    let mut m = BTreeMap::new();
+    for t in tasks {
+        *m.entry(t.policy.clone()).or_insert(0) += 1;
+    }
+    m
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn sample_eevdf_item(id: &str, name: &str) -> EevdfItem {
-        EevdfItem {
-            id: id.into(),
-            name: name.into(),
-            kind: "default".into(),
-            detail: String::new(),
-        }
+    #[test]
+    fn parse_task_block_basic() {
+        let t = "myapp (1234, #threads: 3)\nse.vruntime                    :       10.500\n\
+                 se.exec_start                    :      100.250\n\
+                 se.sum_exec_runtime              :        5.000\n\
+                 nr_switches                      :       42\n\
+                 se.load.weight                   :     1024\n\
+                 policy                           :        0\n\
+                 rt_priority                      :        0\n";
+        let task = parse_task_block(t).unwrap();
+        assert_eq!(task.comm, "myapp");
+        assert_eq!(task.pid, 1234);
+        assert_eq!(task.vruntime_ns, 10_500_000_000);
+        assert_eq!(task.nr_switches, 42);
     }
 
     #[test]
-    fn test_create() {
-        let m = Eevdf::new("Eevdf");
-        assert_eq!(m.name, "Eevdf");
-        assert_eq!(m.eevdf_item_count(), 0);
-        assert_eq!(m.event_count(), 0);
+    fn parse_full_debug() {
+        let t = "CPU#0\nswapper/0 (0, #threads: 1)\nse.vruntime : 0.0\n\n\
+                 myapp (5, #threads: 1)\nse.vruntime : 1.0\n";
+        let v = parse_sched_debug(t);
+        assert_eq!(v.len(), 2);
+        assert_eq!(v[1].comm, "myapp");
     }
 
     #[test]
-    fn test_add_eevdf_item() {
-        let mut m = Eevdf::new("Eevdf");
-        m.add_eevdf_item(sample_eevdf_item("a1", "Alpha")).unwrap();
-        assert_eq!(m.eevdf_item_count(), 1);
-        assert!(m.get_eevdf_item("a1").is_some());
-    }
-
-    #[test]
-    fn test_empty_name_rejected() {
-        let mut m = Eevdf::new("Eevdf");
-        assert!(m.add_eevdf_item(sample_eevdf_item("x", "   ")).is_err());
-    }
-
-    #[test]
-    fn test_duplicate_rejected() {
-        let mut m = Eevdf::new("Eevdf");
-        m.add_eevdf_item(sample_eevdf_item("x", "One")).unwrap();
-        assert!(m.add_eevdf_item(sample_eevdf_item("x", "Two")).is_err());
-    }
-
-    #[test]
-    fn test_event_validation() {
-        let mut m = Eevdf::new("Eevdf");
-        let bad = Event {
-            id: "e1".into(),
-            subject: "".into(),
-            detail: String::new(),
-            timestamp: 0,
-        };
-        assert!(m.add_event(bad).is_err());
-        let good = Event {
-            id: "e1".into(),
-            subject: "boot".into(),
-            detail: String::new(),
-            timestamp: 1,
-        };
-        m.add_event(good).unwrap();
-        assert_eq!(m.event_count(), 1);
+    fn rank_and_spread() {
+        let tasks = vec![
+            Task {
+                comm: "a".into(),
+                pid: 1,
+                vruntime_ns: 300,
+                exec_start_ns: 0,
+                sum_exec_runtime_ns: 0,
+                nr_switches: 0,
+                load_weight: 0,
+                policy: String::new(),
+                rt_priority: 0,
+            },
+            Task {
+                comm: "b".into(),
+                pid: 2,
+                vruntime_ns: 100,
+                exec_start_ns: 0,
+                sum_exec_runtime_ns: 0,
+                nr_switches: 0,
+                load_weight: 0,
+                policy: String::new(),
+                rt_priority: 0,
+            },
+        ];
+        let r = rank_by_vruntime(&tasks);
+        assert_eq!(r[0], 1); // b has lower vruntime
+        assert_eq!(vruntime_spread(&tasks), Some((100, 300)));
     }
 }
