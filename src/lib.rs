@@ -1,3 +1,4 @@
+#![forbid(unsafe_code)]
 //! SigmaOS-eevdf — EEVDF (Earliest Eligible Virtual Deadline First)
 //! scheduler statistics.
 //!
