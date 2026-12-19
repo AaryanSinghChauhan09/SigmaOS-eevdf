@@ -1,6 +1,6 @@
 ---
 name: sigmaos-eevdf-maintenance
-description: Maintain SigmaOS-eevdf (system): eevdf component
+description: "Maintain SigmaOS-eevdf (system): eevdf component"
 ---
 
 # SigmaOS-eevdf Maintenance & Parity Skill
