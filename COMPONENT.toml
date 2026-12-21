@@ -3,7 +3,7 @@ name = "SigmaOS-eevdf"
 tier = 2
 stability = "beta"
 language = "rust"
-description = "eevdf component"
+description = "EEVDF (Earliest Eligible Virtual Deadline First)"
 upstream = []
 
 [contract]

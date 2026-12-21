@@ -4,7 +4,7 @@
 
 ## 1. Current Working Status
 
-- **Description:** eevdf component
+- **Description:** EEVDF (Earliest Eligible Virtual Deadline First)
 - **Working State:** **Implemented & Tested**
 - **Component Metadata:** Name `SigmaOS-eevdf` · Version `0.1.0` · Kind `kernel_subsystem` · Category `Kernel`
 - **Declared Maturity:** `Implemented` | **Active Registry (`COMPONENTS-ACTIVE.toml`):** No
