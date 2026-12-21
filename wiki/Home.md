@@ -4,7 +4,7 @@ eevdf component
 
 ## Overview
 
-`SigmaOS-eevdf` is a SigmaOS component repository. It follows the fleet-wide
+`SigmaOS-eevdf` — EEVDF (Earliest Eligible Virtual Deadline First). It follows the fleet-wide
 engineering principles: single responsibility, fail-fast errors, secure
 defaults, AAA-tested code, and SigmaOS identity only.
 
