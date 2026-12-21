@@ -7,7 +7,7 @@ description = "EEVDF (Earliest Eligible Virtual Deadline First)"
 upstream = []
 
 [contract]
-provides = ["component"]
+provides = ["sigmaos-eevdf"]
 depends_on = []
 
 [maturity]
