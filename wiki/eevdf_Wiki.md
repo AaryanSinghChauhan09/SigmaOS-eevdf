@@ -4,7 +4,7 @@ eevdf component
 
 ## Component contract
 
-- **Provides:** component
+- **Provides:** `sigmaos-eevdf`
 - **Maturity:** Implemented
 - **Language:** rust
 
