@@ -1,6 +1,6 @@
 # SigmaOS-eevdf
 
-- **Description:** eevdf component
+- **Description:** EEVDF (Earliest Eligible Virtual Deadline First)
 - **Language:** rust · **Maturity:** Implemented
 - **Implementation:** Rust crate — 2 source file(s), ~288 non-empty LOC
 - **Tests:** `tests/` present
